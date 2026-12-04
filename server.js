@@ -247,6 +247,19 @@ const BOOTCAMP_DATE = "05 December 2026";
 const BOOTCAMP_PRICE_INR = Number(process.env.BOOTCAMP_PRICE_INR || 99);
 const BOOTCAMP_CATEGORIES = ["Student", "Company", "Business"];
 
+// ---------- Course enroll config ----------
+// Key format: "<course> · <tier> · <mode>"  (must match exactly what the frontend sends)
+const COURSE_PRICES = {
+  "AI for Finance · Basic · Self-paced":    800,
+  "AI for Finance · Basic · Live":          2000,
+  "AI for Finance · Advanced · Self-paced": 2500,
+  "AI for Finance · Advanced · Live":       6000,
+  "AI for Sales · Basic · Self-paced":      1500,
+  "AI for Sales · Basic · Live":            3500,
+  "AI for Sales · Advanced · Self-paced":   4500,
+  "AI for Sales · Advanced · Live":         8000,
+};
+
 // Thank-you mail that goes to the student after bootcamp registration
 function buildBootcampThankYouMail(doc) {
   const name = escapeHtml(doc.fullName.split(" ")[0] || doc.fullName);
@@ -691,6 +704,169 @@ const confirmLimiter = rateLimit({
 
 app.post(["/bootcamp-register", "/api/bootcamp-register"], formLimiter, submitBootcampRegistration);
 app.post(["/bootcamp-register/confirm", "/api/bootcamp-register/confirm"], confirmLimiter, confirmBootcampPayment);
+
+// ---------- Course enroll confirm -> webcourseenroll collection ----------
+// Called only after Razorpay payment succeeds on the frontend.
+// Body: { course, name, email, phone, city, razorpay_order_id, razorpay_payment_id, razorpay_signature }
+
+function buildCourseEnrollTeamMail(doc) {
+  const emailLink = `<a href="mailto:${escapeHtml(doc.email)}" style="color:#4a1a9e;text-decoration:none;">${escapeHtml(doc.email)}</a>`;
+  const submittedAt = doc.enrolledAt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
+  const html = `
+  <div style="background:#f6f1ff;padding:28px 12px;font-family:Arial,Helvetica,sans-serif;color:#0f0a2a;">
+    <div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 10px 30px rgba(64,21,159,.12);">
+      <div style="background:linear-gradient(100deg,#40159f,#7a1fc4);padding:22px 28px;color:#ffffff;">
+        <div style="font-size:22px;font-weight:800;letter-spacing:1px;">UPSKLD</div>
+        <div style="font-size:12px;opacity:.85;margin-top:2px;">Course Enrollment</div>
+      </div>
+      <div style="padding:28px;">
+        <h2 style="margin:0 0 8px;font-size:20px;">New course enrollment received</h2>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 20px;">
+          ${mailRow("Course", escapeHtml(doc.course))}
+          ${mailRow("Name", escapeHtml(doc.name))}
+          ${mailRow("Email", emailLink)}
+          ${mailRow("Phone", escapeHtml(doc.phone))}
+          ${mailRow("City", escapeHtml(doc.city || "-"))}
+          ${mailRow("Amount paid", `&#8377;${doc.amountPaid}`)}
+          ${mailRow("Payment ID", escapeHtml(doc.paymentId))}
+          ${mailRow("Enrolled at", escapeHtml(submittedAt) + " IST")}
+        </table>
+      </div>
+    </div>
+  </div>`;
+  const text = `New course enrollment\n\nCourse: ${doc.course}\nName: ${doc.name}\nEmail: ${doc.email}\nPhone: ${doc.phone}\nCity: ${doc.city || "-"}\nAmount paid: Rs.${doc.amountPaid}\nPayment ID: ${doc.paymentId}\nEnrolled at: ${submittedAt} IST`;
+  return { html, text };
+}
+
+function buildCourseEnrollThankYouMail(doc) {
+  const name = escapeHtml(doc.name.split(" ")[0] || doc.name);
+  const html = `
+  <div style="background:#f6f1ff;padding:28px 12px;font-family:Arial,Helvetica,sans-serif;color:#0f0a2a;">
+    <div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 10px 30px rgba(64,21,159,.12);">
+      <div style="background:linear-gradient(100deg,#40159f,#7a1fc4);padding:22px 28px;color:#ffffff;">
+        <div style="font-size:22px;font-weight:800;letter-spacing:1px;">UPSKLD</div>
+        <div style="font-size:12px;opacity:.85;margin-top:2px;">AI for growth</div>
+      </div>
+      <div style="padding:28px;">
+        <h2 style="margin:0 0 12px;font-size:20px;">You're enrolled, ${name}!</h2>
+        <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#3d3957;">
+          Your enrollment for <b>${escapeHtml(doc.course)}</b> is confirmed.
+          Our team will reach out to you shortly with the next steps.
+        </p>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 20px;">
+          ${mailRow("Course", escapeHtml(doc.course))}
+          ${mailRow("Name", escapeHtml(doc.name))}
+          ${mailRow("Payment ID", escapeHtml(doc.paymentId))}
+        </table>
+        <p style="margin:0;font-size:14px;color:#3d3957;">Warm regards,<br/><b>Team UPSKLD</b><br/>
+          <a href="https://upskldai.com" style="color:#4a1a9e;">upskldai.com</a></p>
+      </div>
+    </div>
+  </div>`;
+  const text = `You're enrolled, ${doc.name}!\n\nYour enrollment for ${doc.course} is confirmed. Our team will reach out to you shortly with the next steps.\n\nPayment ID: ${doc.paymentId}\n\nWarm regards,\nTeam UPSKLD\nhttps://upskldai.com`;
+  return { html, text };
+}
+
+async function confirmCourseEnroll(req, res) {
+  try {
+    if (!razorpay) {
+      return res.status(503).json({ success: false, message: "Payments are not configured" });
+    }
+    const { course, name, email, phone, city, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body || {};
+
+    if (!course || !name || !email || !phone || !razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+      return res.status(400).json({ success: false, message: "Missing required fields" });
+    }
+
+    const cleanPhone = normalizePhone(phone);
+    const cleanEmail = String(email).trim().toLowerCase();
+
+    if (!PHONE_REGEX.test(cleanPhone)) {
+      return res.status(400).json({ success: false, message: PHONE_ERROR });
+    }
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      return res.status(400).json({ success: false, message: "Enter a valid email address" });
+    }
+
+    if (!isValidRazorpaySignature(razorpay_order_id, razorpay_payment_id, razorpay_signature)) {
+      return res.status(400).json({ success: false, message: "Payment verification failed" });
+    }
+
+    let payment;
+    try {
+      payment = await razorpay.payments.fetch(razorpay_payment_id);
+    } catch (err) {
+      console.error("Razorpay fetch payment error:", err);
+      return res.status(400).json({ success: false, message: "Payment could not be verified" });
+    }
+
+    const coursePrice = COURSE_PRICES[String(course).trim()];
+    if (!coursePrice) {
+      return res.status(400).json({ success: false, message: "Unknown course" });
+    }
+
+    const statusOk = ["captured", "authorized"].includes(payment.status);
+    const orderOk = payment.order_id === razorpay_order_id;
+    const amountOk = payment.currency === "INR" && Number(payment.amount) >= coursePrice * 100;
+    if (!statusOk || !orderOk || !amountOk) {
+      return res.status(400).json({ success: false, message: "Payment could not be verified" });
+    }
+
+    const col = db.collection("webcourseenroll");
+
+    const reused = await col.findOne({ paymentId: razorpay_payment_id });
+    if (reused) {
+      return res.status(409).json({ success: false, message: "This payment is already used" });
+    }
+
+    const now = new Date();
+    const doc = {
+      course: String(course).trim().slice(0, 150),
+      name: String(name).trim().slice(0, 100),
+      email: cleanEmail,
+      phone: cleanPhone,
+      city: String(city || "").trim().slice(0, 80),
+      paymentId: razorpay_payment_id,
+      orderId: razorpay_order_id,
+      paymentStatus: payment.status,
+      amountPaid: Number(payment.amount) / 100,
+      enrolledAt: now,
+      createdAt: now,
+    };
+
+    await col.insertOne(doc);
+
+    const teamMail = buildCourseEnrollTeamMail(doc);
+    transporter
+      .sendMail({
+        from: `"UPSKLD Website" <${process.env.EMAIL}>`,
+        to: process.env.EMAIL,
+        replyTo: doc.email,
+        subject: `New course enrollment · ${doc.course}`,
+        text: teamMail.text,
+        html: teamMail.html,
+      })
+      .catch((err) => console.error("Course enroll team email failed:", err.message));
+
+    const thanks = buildCourseEnrollThankYouMail(doc);
+    transporter
+      .sendMail({
+        from: `"UPSKLD" <${process.env.EMAIL}>`,
+        to: doc.email,
+        subject: `You're enrolled · ${doc.course} · UPSKLD`,
+        text: thanks.text,
+        html: thanks.html,
+      })
+      .catch((err) => console.error("Course enroll thank-you email failed:", err.message));
+
+    res.status(201).json({ success: true });
+  } catch (err) {
+    console.error("Course enroll confirm error:", err);
+    res.status(500).json({ success: false, message: "Server error. Please contact support." });
+  }
+}
+
+app.post(["/course-enroll/confirm", "/api/course-enroll/confirm"], confirmLimiter, confirmCourseEnroll);
 
 // ---------- Footer "Enquire" popup (EnquirePage) -> webenquiries collection ----------
 async function submitEnquiry(req, res) {
