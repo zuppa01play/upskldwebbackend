@@ -258,6 +258,7 @@ const COURSE_PRICES = {
   "AI for Sales · Basic · Live":            3500,
   "AI for Sales · Advanced · Self-paced":   4500,
   "AI for Sales · Advanced · Live":         8000,
+  "Mail Testing · Test · Self-paced":          1,
 };
 
 // Thank-you mail that goes to the student after bootcamp registration
