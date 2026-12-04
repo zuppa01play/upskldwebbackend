@@ -249,6 +249,7 @@ const BOOTCAMP_CATEGORIES = ["Student", "Company", "Business"];
 
 // ---------- Course enroll config ----------
 // Key format: "<course> · <tier> · <mode>"  (must match exactly what the frontend sends)
+const COURSE_GST_RATE_PERCENT = 18;
 const COURSE_PRICES = {
   "AI for Finance · Basic · Self-paced":    800,
   "AI for Finance · Basic · Live":          2000,
@@ -808,7 +809,10 @@ async function confirmCourseEnroll(req, res) {
 
     const statusOk = ["captured", "authorized"].includes(payment.status);
     const orderOk = payment.order_id === razorpay_order_id;
-    const amountOk = payment.currency === "INR" && Number(payment.amount) >= coursePrice * 100;
+    const expectedAmountPaise = Math.round(
+      coursePrice * 100 * (1 + COURSE_GST_RATE_PERCENT / 100)
+    );
+    const amountOk = payment.currency === "INR" && Number(payment.amount) === expectedAmountPaise;
     if (!statusOk || !orderOk || !amountOk) {
       return res.status(400).json({ success: false, message: "Payment could not be verified" });
     }
